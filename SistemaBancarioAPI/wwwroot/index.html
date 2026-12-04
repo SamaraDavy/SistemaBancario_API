@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sistema Bancário</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+  <div class="container py-5" style="max-width: 560px;">
+    <h1 class="h3 text-center mb-4">Sistema Bancário</h1>
+
+    <div id="alerta" class="alert d-none" role="alert"></div>
+
+    <!-- TELA 1: entrar / criar conta -->
+    <div id="telaLogin" class="card shadow-sm">
+      <div class="card-body">
+        <ul class="nav nav-tabs mb-3">
+          <li class="nav-item">
+            <button class="nav-link active" id="abaEntrar" type="button">Entrar</button>
+          </li>
+          <li class="nav-item">
+            <button class="nav-link" id="abaCriar" type="button">Criar conta</button>
+          </li>
+        </ul>
+
+        <div id="campoNome" class="mb-3 d-none">
+          <label class="form-label" for="nome">Nome</label>
+          <input type="text" id="nome" class="form-control">
+        </div>
+        <div class="mb-3">
+          <label class="form-label" for="email">Email</label>
+          <input type="email" id="email" class="form-control">
+        </div>
+        <div class="mb-3">
+          <label class="form-label" for="senha">Senha</label>
+          <input type="password" id="senha" class="form-control">
+        </div>
+        <div id="campoTipo" class="mb-3 d-none">
+          <label class="form-label" for="tipoConta">Tipo de conta</label>
+          <select id="tipoConta" class="form-select">
+            <option value="Corrente">Corrente (taxa fixa de R$ 2,50 no saque)</option>
+            <option value="Poupanca">Poupança (sem taxa)</option>
+            <option value="Empresarial">Empresarial (taxa de 1% no saque)</option>
+          </select>
+        </div>
+
+        <button id="btnEnviar" type="button" class="btn btn-primary w-100">Entrar</button>
+      </div>
+    </div>
+
+    <!-- TELA 2: conta do cliente -->
+    <div id="telaConta" class="d-none">
+      <div class="card shadow-sm mb-3">
+        <div class="card-body text-center">
+          <div class="text-muted">Olá, <span id="titular"></span> · Conta <span id="tipoExibido"></span></div>
+          <div class="mt-2 text-muted">Saldo</div>
+          <div id="saldo" class="display-5 fw-bold">R$ 0,00</div>
+        </div>
+      </div>
+
+      <div class="card shadow-sm mb-3">
+        <div class="card-body">
+          <label class="form-label" for="valor">Valor</label>
+          <input type="number" id="valor" class="form-control mb-3" min="0.01" step="0.01" placeholder="0,00">
+          <div class="d-grid gap-2 d-sm-flex">
+            <button id="btnSacar" type="button" class="btn btn-danger flex-fill">Sacar</button>
+            <button id="btnDepositar" type="button" class="btn btn-success flex-fill">Depositar</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card shadow-sm mb-3">
+        <div class="card-body">
+          <h2 class="h6">Extrato</h2>
+          <div class="table-responsive">
+            <table class="table table-sm mb-0">
+              <thead>
+                <tr><th>Data</th><th>Tipo</th><th class="text-end">Valor</th><th class="text-end">Taxa</th></tr>
+              </thead>
+              <tbody id="extrato"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <button id="btnSair" type="button" class="btn btn-outline-secondary w-100">Sair</button>
+    </div>
+  </div>
+
+  <script>
+    // ---------- Estado ----------
+    let token = sessionStorage.getItem('token');
+    let modoCriar = false;
+
+    const $ = (id) => document.getElementById(id);
+    const dinheiro = (n) => Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+    // ---------- Mensagens ----------
+    function mostrarAlerta(texto, tipo) {
+      const el = $('alerta');
+      el.textContent = texto;
+      el.className = 'alert alert-' + tipo;
+    }
+    function limparAlerta() {
+      $('alerta').className = 'alert d-none';
+    }
+
+    // ---------- Chamada à API ----------
+    async function chamarApi(url, metodo, corpo) {
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+
+      const resposta = await fetch(url, {
+        method: metodo || 'GET',
+        headers: headers,
+        body: corpo ? JSON.stringify(corpo) : undefined
+      });
+
+      let dados = null;
+      try { dados = await resposta.json(); } catch (e) { /* resposta sem corpo */ }
+
+      if (!resposta.ok) {
+        if (resposta.status === 401 && token) {
+          sair();
+          throw new Error('Sua sessão expirou. Entre novamente.');
+        }
+        throw new Error(extrairErro(dados));
+      }
+      return dados;
+    }
+
+    function extrairErro(dados) {
+      if (!dados) return 'Ocorreu um erro.';
+      if (dados.erro) return dados.erro;
+      if (dados.errors) return Object.values(dados.errors).flat().join(' ');
+      return dados.title || 'Ocorreu um erro.';
+    }
+
+    // ---------- Telas ----------
+    function mostrarTela() {
+      const logado = !!token;
+      $('telaLogin').classList.toggle('d-none', logado);
+      $('telaConta').classList.toggle('d-none', !logado);
+      if (logado) carregarConta();
+    }
+
+    function alternarModo(criar) {
+      modoCriar = criar;
+      $('abaEntrar').classList.toggle('active', !criar);
+      $('abaCriar').classList.toggle('active', criar);
+      $('campoNome').classList.toggle('d-none', !criar);
+      $('campoTipo').classList.toggle('d-none', !criar);
+      $('btnEnviar').textContent = criar ? 'Criar conta' : 'Entrar';
+      limparAlerta();
+    }
+
+    // ---------- Login / registro ----------
+    async function enviarFormulario() {
+      limparAlerta();
+      const email = $('email').value;
+      const senha = $('senha').value;
+      $('btnEnviar').disabled = true; // evita clique duplo
+      try {
+        if (modoCriar) {
+          await chamarApi('/api/auth/registrar', 'POST', {
+            nome: $('nome').value,
+            email: email,
+            senha: senha,
+            tipoConta: $('tipoConta').value
+          });
+          mostrarAlerta('Conta criada! Agora é só entrar.', 'success');
+          alternarModo(false);
+          mostrarAlertaDepoisDeTrocar();
+        } else {
+          const dados = await chamarApi('/api/auth/login', 'POST', { email: email, senha: senha });
+          token = dados.token;
+          sessionStorage.setItem('token', token);
+          $('senha').value = '';
+          mostrarTela();
+        }
+      } catch (erro) {
+        mostrarAlerta(erro.message, 'danger');
+      } finally {
+        $('btnEnviar').disabled = false;
+      }
+    }
+
+    // alternarModo limpa o alerta; aqui reexibimos a mensagem de sucesso
+    function mostrarAlertaDepoisDeTrocar() {
+      mostrarAlerta('Conta criada! Agora é só entrar.', 'success');
+    }
+
+    function sair() {
+      token = null;
+      sessionStorage.removeItem('token');
+      mostrarTela();
+    }
+
+    // ---------- Conta ----------
+    async function carregarConta() {
+      try {
+        const conta = await chamarApi('/api/contas/minha');
+        atualizarConta(conta);
+        await carregarExtrato();
+      } catch (erro) {
+        mostrarAlerta(erro.message, 'danger');
+      }
+    }
+
+    function atualizarConta(conta) {
+      $('titular').textContent = conta.titular;
+      $('tipoExibido').textContent = conta.tipo;
+      $('saldo').textContent = dinheiro(conta.saldo);
+    }
+
+    async function carregarExtrato() {
+      const transacoes = await chamarApi('/api/contas/extrato');
+      const corpo = $('extrato');
+      corpo.innerHTML = '';
+
+      if (transacoes.length === 0) {
+        const linha = corpo.insertRow();
+        const celula = linha.insertCell();
+        celula.colSpan = 4;
+        celula.className = 'text-muted text-center';
+        celula.textContent = 'Nenhuma transação ainda.';
+        return;
+      }
+
+      transacoes.forEach((t) => {
+        const linha = corpo.insertRow();
+        linha.insertCell().textContent = new Date(t.data + 'Z').toLocaleString('pt-BR');
+        linha.insertCell().textContent = t.tipo === 'Deposito' ? 'Depósito' : 'Saque';
+        const valor = linha.insertCell();
+        valor.className = 'text-end';
+        valor.textContent = dinheiro(t.valor);
+        const taxa = linha.insertCell();
+        taxa.className = 'text-end';
+        taxa.textContent = dinheiro(t.taxa);
+      });
+    }
+
+    async function movimentar(operacao) {
+      limparAlerta();
+      const valor = parseFloat($('valor').value);
+      if (!valor || valor <= 0) {
+        mostrarAlerta('Digite um valor maior que zero.', 'warning');
+        return;
+      }
+      try {
+        // Atualiza o saldo na tela com a resposta da API, sem recarregar a página
+        const conta = await chamarApi('/api/contas/' + operacao, 'POST', { valor: valor });
+        atualizarConta(conta);
+        await carregarExtrato();
+        $('valor').value = '';
+        mostrarAlerta(operacao === 'sacar' ? 'Saque realizado!' : 'Depósito realizado!', 'success');
+      } catch (erro) {
+        mostrarAlerta(erro.message, 'danger');
+      }
+    }
+
+    // ---------- Eventos ----------
+    $('abaEntrar').addEventListener('click', () => alternarModo(false));
+    $('abaCriar').addEventListener('click', () => alternarModo(true));
+    $('btnEnviar').addEventListener('click', enviarFormulario);
+    $('btnSacar').addEventListener('click', () => movimentar('sacar'));
+    $('btnDepositar').addEventListener('click', () => movimentar('depositar'));
+    $('btnSair').addEventListener('click', sair);
+
+    mostrarTela();
+  </script>
+</body>
+</html>
